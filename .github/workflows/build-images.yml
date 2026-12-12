@@ -1,13 +1,19 @@
 name: Build Docker Images
 
-# Pin strategy (T-277): all four source refs below are dispatch-settable
-# (workflow_dispatch input OR repository_dispatch client_payload).
-# Release-chain builds (refresh-node-base.yml on a new wheel-v* release)
-# pin: node = the new wheel tag, server = latest iowap-server wheel-v* tag,
+# Pin strategy (T-277, phase 2): all four source refs below are
+# dispatch-settable (workflow_dispatch input OR repository_dispatch
+# client_payload). Release-chain builds (refresh-node-base.yml chasing a new
+# wheel-v* release in iowap-node OR a new wheel-v* tag in iowap-server) pin:
+# node = the new/latest wheel tag, server = latest iowap-server wheel-v* tag,
 # flow = main-HEAD SHA (untagged repo), universal = unset — the committed
 # universal-node/mcp gitlink is the pin. The `main` fallbacks remain for
-# push-on-main development builds; gating their `:latest` churn is T-277
-# phase 2.
+# push-on-main development builds, which are tagged `:main` + `:sha-<short>`
+# (this repo's triggering commit) and NEVER move `:latest` — the coherent
+# `:latest` release set (shared base digest) only moves on a release-bump or
+# an explicitly pinned dispatch. Release/pinned dispatch builds additionally
+# carry per-ref traceability tags (:<node-ref> / :<server-ref> / :<flow-ref>;
+# storage rides the base digest and universal the committed gitlink, so both
+# stay :latest-only).
 
 on:
   push:
@@ -46,6 +52,11 @@ jobs:
       iowap_server_ref: ${{ steps.refs.outputs.iowap_server_ref }}
       iowap_flow_ref: ${{ steps.refs.outputs.iowap_flow_ref }}
       iowap_universal_ref: ${{ steps.refs.outputs.iowap_universal_ref }}
+      tags_node_base: ${{ steps.refs.outputs.tags_node_base }}
+      tags_storage: ${{ steps.refs.outputs.tags_storage }}
+      tags_server: ${{ steps.refs.outputs.tags_server }}
+      tags_flow: ${{ steps.refs.outputs.tags_flow }}
+      tags_universal: ${{ steps.refs.outputs.tags_universal }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -92,6 +103,40 @@ jobs:
           echo "iowap_flow_ref=$IOWAP_FLOW_REF" >> "$GITHUB_OUTPUT"
           echo "iowap_universal_ref=$IOWAP_UNIVERSAL_REF" >> "$GITHUB_OUTPUT"
 
+          # T-277 phase 2 tag model (see README "Pin strategy"):
+          # push-on-main           -> dev build: :main + :sha-<short> (this
+          #                           repo's triggering commit) on ALL five
+          #                           images; :latest is never moved by a push.
+          # workflow_dispatch OR   -> release or explicitly pinned build:
+          # repository_dispatch       :latest + per-ref traceability tags for
+          #                           the refs that carry one; storage (rides
+          #                           the base digest) and universal (pins
+          #                           the committed gitlink) stay
+          #                           :latest-only — no ref tag for them.
+          IMG=ghcr.io/iowap-org
+          emit_tags() {
+            local name="$1"; shift
+            {
+              echo "$name<<TAGS_EOF"
+              printf '%s\n' "$@"
+              echo "TAGS_EOF"
+            } >> "$GITHUB_OUTPUT"
+          }
+          if [ "${{ github.event_name }}" = "push" ]; then
+            DEV_SHA="${GITHUB_SHA:0:7}"
+            emit_tags tags_node_base "$IMG/iowap-node-base:main" "$IMG/iowap-node-base:sha-$DEV_SHA"
+            emit_tags tags_storage "$IMG/iowap-storage:main" "$IMG/iowap-storage:sha-$DEV_SHA"
+            emit_tags tags_server "$IMG/iowap-server:main" "$IMG/iowap-server:sha-$DEV_SHA"
+            emit_tags tags_flow "$IMG/iowap-flow:main" "$IMG/iowap-flow:sha-$DEV_SHA"
+            emit_tags tags_universal "$IMG/iowap-universal-node:main" "$IMG/iowap-universal-node:sha-$DEV_SHA"
+          else
+            emit_tags tags_node_base "$IMG/iowap-node-base:latest" "$IMG/iowap-node-base:$IOWAP_NODE_REF"
+            emit_tags tags_storage "$IMG/iowap-storage:latest"
+            emit_tags tags_server "$IMG/iowap-server:latest" "$IMG/iowap-server:$IOWAP_SERVER_REF"
+            emit_tags tags_flow "$IMG/iowap-flow:latest" "$IMG/iowap-flow:$IOWAP_FLOW_REF"
+            emit_tags tags_universal "$IMG/iowap-universal-node:latest"
+          fi
+
       - name: Validate resolved refs
         shell: bash
         run: |
@@ -109,14 +154,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push iowap-node-base:latest
+      - name: Build and push iowap-node-base
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: base/Dockerfile
           push: true
-          tags: ghcr.io/iowap-org/iowap-node-base:latest
+          tags: ${{ steps.refs.outputs.tags_node_base }}
           build-args: |
             IOWAP_NODE_REF=${{ steps.refs.outputs.iowap_node_ref }}
 
@@ -165,7 +210,7 @@ jobs:
           context: .
           file: ${{ matrix.image }}/Dockerfile
           push: true
-          tags: ghcr.io/iowap-org/iowap-${{ matrix.image }}:latest
+          tags: ${{ needs.build-base.outputs.tags_storage }}
           build-args: |
             NODE_BASE_IMAGE=ghcr.io/iowap-org/iowap-node-base@${{ needs.build-base.outputs.image_digest }}
             IOWAP_NODE_REF=${{ needs.build-base.outputs.iowap_node_ref }}
@@ -178,7 +223,7 @@ jobs:
           context: .
           file: ${{ matrix.image }}/Dockerfile
           push: true
-          tags: ghcr.io/iowap-org/iowap-${{ matrix.image }}:latest
+          tags: ${{ needs.build-base.outputs.tags_server }}
           build-args: |
             NODE_BASE_IMAGE=ghcr.io/iowap-org/iowap-node-base@${{ needs.build-base.outputs.image_digest }}
             IOWAP_SERVER_REF=${{ needs.build-base.outputs.iowap_server_ref }}
@@ -191,9 +236,7 @@ jobs:
           context: .
           file: ${{ matrix.image }}/Dockerfile
           push: true
-          tags: |
-            ghcr.io/iowap-org/iowap-${{ matrix.image }}:latest
-            ghcr.io/iowap-org/iowap-${{ matrix.image }}:${{ needs.build-base.outputs.iowap_flow_ref }}
+          tags: ${{ needs.build-base.outputs.tags_flow }}
           build-args: |
             IOWAP_FLOW_REF=${{ needs.build-base.outputs.iowap_flow_ref }}
 
@@ -218,7 +261,7 @@ jobs:
           context: .
           file: ${{ matrix.image }}/Dockerfile
           push: true
-          tags: ghcr.io/iowap-org/iowap-${{ matrix.image }}:latest
+          tags: ${{ needs.build-base.outputs.tags_universal }}
           build-args: |
             NODE_BASE_IMAGE=ghcr.io/iowap-org/iowap-node-base@${{ needs.build-base.outputs.image_digest }}
 

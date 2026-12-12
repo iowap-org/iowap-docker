@@ -1,23 +1,36 @@
 name: Refresh node base
 
-# Rebuilds ALL images when a NEW iowap-node wheel release appears (tag
-# wheel-vX.Y.Z in iowap-org/iowap-node). Every source ref is pinned to its
-# repo's current release state, resolved HERE — 'main' is never the pin
-# (T-277 pin strategy):
-#   node      = the new wheel-vX.Y.Z tag (the release event)
-#   server    = latest wheel-v* tag in iowap-server (its own release chain)
+# Refresh node base — release-chain poll (T-277 pin strategy, phase 2).
+# Rebuilds ALL images when a NEW iowap-node wheel release appears OR a NEW
+# iowap-server wheel-v* tag appears: both release chains are chased
+# independently, and a new artifact on EITHER side triggers one coherent
+# release-set build. Every source ref is pinned to its repo's current
+# release state, resolved HERE — 'main' is never the pin (T-277 pin
+# strategy):
+#   node      = the new wheel-vX.Y.Z release tag (release chain), or — on a
+#               server-only trigger — the latest node wheel-v* tag (tags
+#               chain, same pipeline as the server pin)
+#   server    = latest wheel-v* tag in iowap-server (its own release chain;
+#               the server chase fires on a new server tag by itself)
 #   flow      = current main-HEAD SHA (iowap-flow has no tag chain)
 #   universal = NOT sent: the committed universal-node/mcp gitlink in this
 #               repo is the authoritative pin (bumped deliberately, see the
 #               mcp gitlink bump commits)
 # Polls every 30 min (token-free: public repos). Comparison is date-based:
-# release created_at vs. last SUCCESSFUL build's start time. Self-healing —
-# if a build fails, the release stays "newer" and the next poll retries.
+# newest artifact date vs. last SUCCESSFUL build's start time. Self-healing —
+# if a build fails, the artifacts stay "newer" and the next poll retries.
+# iowap-server has NO release objects (releases API: zero wheel-v* entries,
+# verified 2026-12-12), so its chain is chased via the tags API + the commit
+# date behind the newest tag — same date-comparison logic as the node chain.
+# Fail-loud: a dispatch is only sent when every pin resolves, else the poll
+# exits 1 (no partially-unpinned dispatch; the artifacts stay "newer", so
+# the next poll retries).
 # Trigger is workflow_dispatch on THIS repo (GITHUB_TOKEN may dispatch its
 # own workflows; cross-repo dispatch is not allowed for GITHUB_TOKEN).
 #
 # Docs-sync (sync-docs.yml, workflow_run on build-images) chains
-# automatically after a green build.
+# automatically after a green build; push-on-main dev builds (:main/:sha-*,
+# T-277 phase 2) don't move :latest, so the sync finds nothing to change.
 
 on:
   workflow_dispatch:
@@ -32,39 +45,69 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     steps:
-      - name: Check for new wheel release
+      - name: Check for new wheel artifacts (node releases + server tags)
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          REL=$(gh api repos/iowap-org/iowap-node/releases \
-            --jq '[.[] | select(.tag_name | startswith("wheel-v"))] | sort_by(.created_at) | reverse | .[0] // empty')
-          if [ -z "$REL" ]; then
-            echo "No wheel-v* release in iowap-node — nothing to do"
-            echo "dispatch=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          TAG=$(echo "$REL" | jq -r .tag_name)
-          RELDATE=$(echo "$REL" | jq -r .created_at)
-          echo "Latest wheel release: $TAG ($RELDATE)"
-
+          # Baseline: start time of the last SUCCESSFUL "Build Docker Images"
+          # run. Both chains below use the same date-based comparison (ISO
+          # 8601 strings — lexicographic compare is safe). Self-healing: a
+          # failed build keeps the newer artifacts "newer", so the next poll
+          # retries.
           PREV=$(gh api "repos/iowap-org/iowap-docker/actions/runs?per_page=30" \
             --jq '[.workflow_runs[] | select(.name=="Build Docker Images" and .conclusion=="success")] | .[0].run_started_at // empty')
-          if [ -n "$PREV" ] && [[ "$RELDATE" < "$PREV" ]]; then
-            echo "Already covered by successful build from $PREV — no-op"
+
+          # ── Node chain (releases API — build-wheel creates release objects) ──
+          NODE_TAG=""
+          NODE_DATE=""
+          REL=$(gh api repos/iowap-org/iowap-node/releases \
+            --jq '[.[] | select(.tag_name | startswith("wheel-v"))] | sort_by(.created_at) | reverse | .[0] // empty')
+          if [ -n "$REL" ]; then
+            NODE_TAG=$(echo "$REL" | jq -r .tag_name)
+            NODE_DATE=$(echo "$REL" | jq -r .created_at)
+            echo "Latest node wheel release: $NODE_TAG ($NODE_DATE)"
+          else
+            echo "No wheel-v* release in iowap-node (releases API)"
+          fi
+
+          # ── Server chain (T-277 phase 2: own poll, outside node-wheel bumps) ──
+          # No release objects here — chase the wheel-v* TAG chain and
+          # date-compare the commit behind the newest tag (same logic as the
+          # node chain). `|| true` keeps an empty chain from tripping
+          # pipefail; a pending dispatch still fails loud below on an empty
+          # pin.
+          SERVER_TAG=$(gh api 'repos/iowap-org/iowap-server/tags?per_page=100' \
+            --paginate --jq '.[].name' | grep '^wheel-v' | sort -V | tail -n 1 || true)
+          if [ -n "$SERVER_TAG" ]; then
+            SERVER_DATE=$(gh api "repos/iowap-org/iowap-server/commits/$SERVER_TAG" \
+              --jq .commit.committer.date)
+            echo "Latest server wheel tag: $SERVER_TAG ($SERVER_DATE)"
+          else
+            echo "No wheel-v* tag in iowap-server (tags API)"
+          fi
+
+          # Dispatch when EITHER chain's newest artifact is not older than
+          # the last successful build (or there is no successful build yet).
+          DISPATCH=false
+          if [ -n "$NODE_TAG" ] && { [ -z "$PREV" ] || [[ ! "$NODE_DATE" < "$PREV" ]]; }; then
+            echo "Node wheel $NODE_TAG ($NODE_DATE) newer than last successful build (${PREV:-none})"
+            DISPATCH=true
+          fi
+          if [ -n "$SERVER_TAG" ] && { [ -z "$PREV" ] || [[ ! "$SERVER_DATE" < "$PREV" ]]; }; then
+            echo "Server wheel $SERVER_TAG ($SERVER_DATE) newer than last successful build (${PREV:-none})"
+            DISPATCH=true
+          fi
+          if [ "$DISPATCH" != "true" ]; then
+            echo "Nothing newer than the last successful build (${PREV:-none}) — no-op"
             echo "dispatch=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "New wheel $TAG (last successful build: ${PREV:-none}) — dispatching"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-          # Pin the other source repos to their current release state (T-277).
-          # Fail loud on a missing pin: the poll retries on its next run (the
-          # release stays "newer" than the last successful build) — better than
-          # dispatching a partially-unpinned build that silently mixes refs.
-          SERVER_TAG=$(gh api 'repos/iowap-org/iowap-server/tags?per_page=100' \
-            --paginate --jq '.[].name' | grep '^wheel-v' | sort -V | tail -n 1)
+          # A build is required — resolve ALL pins now, fail loud on any
+          # unresolvable one (no partially-unpinned dispatch; the poll
+          # self-heals because the artifacts stay "newer" → retry next run).
           if [ -z "$SERVER_TAG" ]; then
             echo "No wheel-v* tag in iowap-server — cannot pin server release state" >&2
             exit 1
@@ -74,7 +117,18 @@ jobs:
             echo "Could not resolve iowap-flow main HEAD SHA — cannot pin flow" >&2
             exit 1
           fi
-          echo "Pins: server=$SERVER_TAG flow=$FLOW_SHA (universal = committed gitlink)"
+          # node pin: the release tag when the releases chain has one; else
+          # the tags chain ("node-Pin = latest wheel-Tag" — same pipeline).
+          if [ -z "$NODE_TAG" ]; then
+            NODE_TAG=$(gh api 'repos/iowap-org/iowap-node/tags?per_page=100' \
+              --paginate --jq '.[].name' | grep '^wheel-v' | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NODE_TAG" ]; then
+            echo "No wheel-v* release or tag in iowap-node — cannot pin node release state" >&2
+            exit 1
+          fi
+          echo "Pins: node=$NODE_TAG server=$SERVER_TAG flow=$FLOW_SHA (universal = committed gitlink)"
+          echo "tag=$NODE_TAG" >> "$GITHUB_OUTPUT"
           echo "server_tag=$SERVER_TAG" >> "$GITHUB_OUTPUT"
           echo "flow_sha=$FLOW_SHA" >> "$GITHUB_OUTPUT"
           echo "dispatch=true" >> "$GITHUB_OUTPUT"

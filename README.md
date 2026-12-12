@@ -32,9 +32,10 @@ graph LR
 ```
 
 All images are public. `:latest` tags the last release-chain build (the
-coherent pin set from `refresh-node-base.yml` — see [Pin strategy](#pin-strategy));
-push-on-main development builds currently still move `:latest` (gated to
-`:main`/`:sha-*` dev tags in T-277 phase 2).
+coherent pin set from `refresh-node-base.yml` — see [Pin strategy](#pin-strategy)).
+Push-on-main development builds are tagged `:main`/`:sha-<short>` instead and
+never move `:latest` (T-277 phase 2) — only release-bump or explicitly pinned
+dispatch builds move `:latest`.
 
 ## Quick start
 
@@ -180,17 +181,34 @@ release set with a shared base digest. Every ref can also be set explicitly
 via `workflow_dispatch` input or `repository_dispatch: rebuild-images`
 client_payload.
 
-Known gaps (T-277 phase 2, not fixed yet): push-on-main builds still tag
-`:latest` (dev builds should be tagged `:main`/`:sha-<short>` instead), and
-server releases are only re-picked when a node wheel bump dispatches a build —
-they are not chased independently.
+Tag model (T-277 phase 2):
+
+- **Release-chain / pinned dispatch builds** move `:latest` on all five
+  images and additionally carry per-ref traceability tags:
+  `iowap-node-base:<node-ref>`, `iowap-server:<server-ref>`,
+  `iowap-flow:<flow-ref>` (flow already tagged `:<ref>` before phase 2).
+  Storage rides the base digest (no own ref) and universal pins the
+  committed gitlink (not a tag-chain ref) — both stay `:latest`-only.
+- **Push-on-main dev builds** tag `:main` + `:sha-<short>` (the
+  iowap-docker commit that built them) on all five images and never move
+  `:latest` — merges no longer drift the release-facing tags consumers
+  pull.
+- `refresh-node-base.yml` chases **both release chains independently**:
+  a new node wheel release *or* a new server `wheel-v*` tag each trigger a
+  fresh release build (iowap-server has no release objects, so the poll
+  resolves its wheel tags via the tags API and date-compares the commit
+  behind the newest tag — same logic as the node chain).
+
+Remaining by design: images already deployed from older `:latest` builds are
+only replaced on their next rebuild/re-deploy, and Dockerfile `ARG` defaults
+stay as local-build fallbacks (CI always overrides them with real pins).
 
 ## CI
 
 | Workflow               | Trigger                                          | What it does |
 | ---------------------- | ------------------------------------------------ | ------------ |
-| `build-images.yml`     | push to `main`, `workflow_dispatch`, `repository_dispatch: rebuild-images` | Builds and pushes all images (`:latest` + ref tags), exports digests |
-| `refresh-node-base.yml` | schedule (30 min)                               | Polls iowap-node releases and dispatches `build-images.yml` when a new wheel release appeared |
+| `build-images.yml`     | push to `main`, `workflow_dispatch`, `repository_dispatch: rebuild-images` | Builds and pushes all images; `:latest` moves only on release/pinned dispatches (+ `:<ref>` traceability tags), push-on-main builds get `:main`/`:sha-<short>` dev tags; exports digests |
+| `refresh-node-base.yml` | schedule (30 min)                               | Polls iowap-node releases AND iowap-server `wheel-v*` tags (independent chains) and dispatches `build-images.yml` when either chain shows a new artifact |
 | `sync-docs.yml`        | `workflow_run` after a green build               | Syncs current image refs into the [iowap-docs](https://github.com/iowap-org/iowap-docs) repo |
 
 Dispatch a build with specific refs:
@@ -203,8 +221,8 @@ gh api repos/iowap-org/iowap-docker/dispatches \
 ```
 
 Note: merges in the source repos do **not** trigger builds by themselves —
-the release poll covers wheel releases; anything else needs the dispatch
-above.
+the release poll covers node wheel releases and server `wheel-v*` tags;
+anything else needs the dispatch above.
 
 ## Source repositories
 
