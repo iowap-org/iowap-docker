@@ -31,7 +31,10 @@ graph LR
     B & C & E & G --> H[ghcr.io/iowap-org]
 ```
 
-All images are public; `:latest` tracks the last successful CI build.
+All images are public. `:latest` tags the last release-chain build (the
+coherent pin set from `refresh-node-base.yml` — see [Pin strategy](#pin-strategy));
+push-on-main development builds currently still move `:latest` (gated to
+`:main`/`:sha-*` dev tags in T-277 phase 2).
 
 ## Quick start
 
@@ -151,12 +154,36 @@ ref of their own:
 | ------------------ | ----------------------------- | -------------------------------------------- |
 | `IOWAP_NODE_REF`   | `base/`                       | `wheel-v2.3.42` (release tag, Dockerfile default) |
 | `NODE_BASE_IMAGE`  | `storage/`, `universal-node/` | `iowap-node-base:latest` or a `@sha256:` digest (CI) |
-| `IOWAP_SERVER_REF` | `server/`                     | commit SHA (the repo has no tags)            |
-| `IOWAP_FLOW_REF`   | `flow/`                       | branch or tag name                           |
+| `IOWAP_SERVER_REF` | `server/`                      | latest `wheel-v*` tag (own release chain, e.g. `wheel-v2.0.6`); branch/SHA accepted |
+| `IOWAP_FLOW_REF`   | `flow/`                        | main-HEAD commit SHA in release builds (no tag chain); branch/tag/SHA accepted |
 
 ```bash
 docker build -t iowap-node-base --build-arg IOWAP_NODE_REF=wheel-v2.3.42 -f base/Dockerfile .
 ```
+
+## Pin strategy
+
+Every image bakes its source repo's current release state; `main` is never
+the release-pin fallback (T-277). What each ref is pinned to in a
+release-chain build:
+
+| Ref                  | Pin in release-chain builds                                            |
+| -------------------- | ---------------------------------------------------------------------- |
+| node                 | new `wheel-v*` tag (release poll, `refresh-node-base.yml`)             |
+| server               | latest `wheel-v*` tag, resolved at dispatch time (own release chain)   |
+| flow                 | current `main`-HEAD SHA (`iowap-flow` has no tag chain)                |
+| universal            | committed `universal-node/mcp` gitlink — authoritative and bumped deliberately (a newer `bridge-v*` tag is *not* auto-consumed) |
+
+`refresh-node-base.yml` dispatches `build-images.yml` with node/server/flow
+pins set (and universal left empty), so `:latest` always = one coherent
+release set with a shared base digest. Every ref can also be set explicitly
+via `workflow_dispatch` input or `repository_dispatch: rebuild-images`
+client_payload.
+
+Known gaps (T-277 phase 2, not fixed yet): push-on-main builds still tag
+`:latest` (dev builds should be tagged `:main`/`:sha-<short>` instead), and
+server releases are only re-picked when a node wheel bump dispatches a build —
+they are not chased independently.
 
 ## CI
 

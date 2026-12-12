@@ -34,11 +34,14 @@ RUN pip install --no-cache-dir \
     "iowap-node>=2.3.42"
 
 # Clone the flow repo's runtime assets (profile, handlers, entrypoint) —
-# pip's git+ checkout does not leave them in a usable location. Profile
-# goes to /app/profiles/, handlers to /app/handlers/ (paths the profile's
+# pip's git+ checkout does not leave them in a usable location. Plain clone
+# + checkout (NOT `git clone --branch`): --branch only accepts branch/tag
+# names, but iowap-flow has no tag chain, so release builds pin it as a raw
+# commit SHA — which `--branch` cannot look up (T-277). Profile goes to
+# /app/profiles/, handlers to /app/handlers/ (paths the profile's
 # handler: reference expects), entrypoint to /entrypoint.sh as upstream.
-RUN git clone --depth 1 --branch ${IOWAP_FLOW_REF} \
-        https://github.com/iowap-org/iowap-flow.git /tmp/iowap-flow \
+RUN git clone https://github.com/iowap-org/iowap-flow.git /tmp/iowap-flow \
+    && git -C /tmp/iowap-flow checkout "${IOWAP_FLOW_REF}" \
     && mkdir -p /app/profiles /app/handlers \
     && cp /tmp/iowap-flow/profiles/node.yaml /app/profiles/ \
     && cp -r /tmp/iowap-flow/handlers/. /app/handlers/ \

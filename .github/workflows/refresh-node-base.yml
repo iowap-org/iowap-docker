@@ -1,10 +1,15 @@
 name: Refresh node base
 
-# Rebuilds base/storage/server images when a NEW iowap-node wheel release
-# appears (tag wheel-vX.Y.Z in iowap-org/iowap-node). The build pins
-# IOWAP_NODE_REF to that exact tag instead of the default 'main' — images
-# track actual releases, reproducibly.
-#
+# Rebuilds ALL images when a NEW iowap-node wheel release appears (tag
+# wheel-vX.Y.Z in iowap-org/iowap-node). Every source ref is pinned to its
+# repo's current release state, resolved HERE — 'main' is never the pin
+# (T-277 pin strategy):
+#   node      = the new wheel-vX.Y.Z tag (the release event)
+#   server    = latest wheel-v* tag in iowap-server (its own release chain)
+#   flow      = current main-HEAD SHA (iowap-flow has no tag chain)
+#   universal = NOT sent: the committed universal-node/mcp gitlink in this
+#               repo is the authoritative pin (bumped deliberately, see the
+#               mcp gitlink bump commits)
 # Polls every 30 min (token-free: public repos). Comparison is date-based:
 # release created_at vs. last SUCCESSFUL build's start time. Self-healing —
 # if a build fails, the release stays "newer" and the next poll retries.
@@ -53,15 +58,38 @@ jobs:
           fi
           echo "New wheel $TAG (last successful build: ${PREV:-none}) — dispatching"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          # Pin the other source repos to their current release state (T-277).
+          # Fail loud on a missing pin: the poll retries on its next run (the
+          # release stays "newer" than the last successful build) — better than
+          # dispatching a partially-unpinned build that silently mixes refs.
+          SERVER_TAG=$(gh api 'repos/iowap-org/iowap-server/tags?per_page=100' \
+            --paginate --jq '.[].name' | grep '^wheel-v' | sort -V | tail -n 1)
+          if [ -z "$SERVER_TAG" ]; then
+            echo "No wheel-v* tag in iowap-server — cannot pin server release state" >&2
+            exit 1
+          fi
+          FLOW_SHA=$(gh api repos/iowap-org/iowap-flow/commits/main --jq .sha)
+          if [ -z "$FLOW_SHA" ]; then
+            echo "Could not resolve iowap-flow main HEAD SHA — cannot pin flow" >&2
+            exit 1
+          fi
+          echo "Pins: server=$SERVER_TAG flow=$FLOW_SHA (universal = committed gitlink)"
+          echo "server_tag=$SERVER_TAG" >> "$GITHUB_OUTPUT"
+          echo "flow_sha=$FLOW_SHA" >> "$GITHUB_OUTPUT"
           echo "dispatch=true" >> "$GITHUB_OUTPUT"
 
-      - name: Trigger image build pinned to wheel tag
+      - name: Trigger image build pinned to the release set
         if: steps.check.outputs.dispatch == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh workflow run build-images.yml -R iowap-org/iowap-docker --ref main \
-            -f iowap_node_ref=${{ steps.check.outputs.tag }}
+            -f iowap_node_ref=${{ steps.check.outputs.tag }} \
+            -f iowap_server_ref=${{ steps.check.outputs.server_tag }} \
+            -f iowap_flow_ref=${{ steps.check.outputs.flow_sha }}
+          # universal is deliberately NOT sent here: the committed
+          # universal-node/mcp gitlink is the authoritative pin (T-277).
           sleep 10
           RUN=$(gh run list -R iowap-org/iowap-docker --workflow=build-images.yml \
             --event=workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')

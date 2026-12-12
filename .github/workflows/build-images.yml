@@ -1,5 +1,14 @@
 name: Build Docker Images
 
+# Pin strategy (T-277): all four source refs below are dispatch-settable
+# (workflow_dispatch input OR repository_dispatch client_payload).
+# Release-chain builds (refresh-node-base.yml on a new wheel-v* release)
+# pin: node = the new wheel tag, server = latest iowap-server wheel-v* tag,
+# flow = main-HEAD SHA (untagged repo), universal = unset — the committed
+# universal-node/mcp gitlink is the pin. The `main` fallbacks remain for
+# push-on-main development builds; gating their `:latest` churn is T-277
+# phase 2.
+
 on:
   push:
     branches: [main]
@@ -9,12 +18,16 @@ on:
         description: "git ref of iowap-org/iowap-node to bake into the base image (empty = main)"
         required: false
         default: ""
+      iowap_server_ref:
+        description: "git ref of iowap-org/iowap-server to bake into the server image (empty = main)"
+        required: false
+        default: ""
       iowap_flow_ref:
-        description: "git ref of iowap-org/iowap-flow to bake into the flow image (empty = main)"
+        description: "git ref of iowap-org/iowap-flow to bake into the flow image (empty = main; raw commit SHA supported)"
         required: false
         default: ""
       iowap_universal_ref:
-        description: "git ref of iowap-org/iowap-universal-node to bake into the universal-node image (empty = main; overrides the universal-node/mcp gitlink for this build)"
+        description: "git ref of iowap-org/iowap-universal-node to override the committed universal-node/mcp gitlink for this build (empty = committed gitlink pin)"
         required: false
         default: ""
   repository_dispatch:
@@ -42,7 +55,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Priority: dispatch input > repository_dispatch payload > default main
+          # Priority: dispatch input > repository_dispatch payload > default main.
+          # T-277: all four refs accept BOTH dispatch paths; release-chain builds
+          # come from refresh-node-base, which pins node/server/flow explicitly
+          # and leaves universal empty (= committed universal-node/mcp gitlink).
           IOWAP_NODE_REF="${{ github.event.inputs.iowap_node_ref || '' }}"
           if [ -z "$IOWAP_NODE_REF" ]; then
             IOWAP_NODE_REF="$(jq -r '.client_payload?.iowap_node_ref // empty' "$GITHUB_EVENT_PATH")"
@@ -50,7 +66,10 @@ jobs:
           if [ -z "$IOWAP_NODE_REF" ]; then
             IOWAP_NODE_REF="main"
           fi
-          IOWAP_SERVER_REF="$(jq -r '.client_payload?.iowap_server_ref // empty' "$GITHUB_EVENT_PATH")"
+          IOWAP_SERVER_REF="${{ github.event.inputs.iowap_server_ref || '' }}"
+          if [ -z "$IOWAP_SERVER_REF" ]; then
+            IOWAP_SERVER_REF="$(jq -r '.client_payload?.iowap_server_ref // empty' "$GITHUB_EVENT_PATH")"
+          fi
           if [ -z "$IOWAP_SERVER_REF" ]; then
             IOWAP_SERVER_REF="main"
           fi
