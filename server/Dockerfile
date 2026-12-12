@@ -18,10 +18,16 @@ WORKDIR /app
 
 # Install iowap-server from GitHub with optional postgres support.
 # Override IOWAP_SERVER_REF to pin a specific tag/branch/commit.
+# Docs-submodule pinning (docs-pinning rule): `--init` (no --remote)
+# checks out the gitlink commit that the ${IOWAP_SERVER_REF} tree pins
+# for `docs`, so the baked docs match the exact server ref. `--remote`
+# would instead follow the submodule's configured branch (branch=main in
+# iowap-server's .gitmodules) to the remote tip and bypass the
+# parent-pinned pointer — drifting docs away from the pinned release.
 ARG IOWAP_SERVER_REF=main
 RUN git clone --no-recurse-submodules https://github.com/iowap-org/iowap-server.git /tmp/iowap-server \
     && git -C /tmp/iowap-server checkout "${IOWAP_SERVER_REF}" \
-    && git -C /tmp/iowap-server submodule update --init --remote -- docs \
+    && git -C /tmp/iowap-server submodule update --init -- docs \
     && pip install --no-cache-dir "/tmp/iowap-server[postgres]" "psycopg[binary]>=3.1" \
     && rm -rf /tmp/iowap-server
 

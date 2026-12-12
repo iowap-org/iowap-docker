@@ -141,17 +141,21 @@ host-side publish (`127.0.0.1:7781`) keeps it loopback-only from outside.
 
 ## Build args
 
-Every image pins its source repo via a build arg — a git tag, branch or
-commit SHA, default `main`:
+Images that install a source repo at build time pin it via a build arg — a
+git tag, branch or commit SHA (default `main` in CI). The flavoured images
+(`storage/`, `universal-node/`) are thin layers on `iowap-node-base` and
+select that prebuilt base via `NODE_BASE_IMAGE`; they take no source-repo
+ref of their own:
 
-| Build arg          | Image             | Typical pin                          |
-| ------------------ | ----------------- | ------------------------------------ |
-| `IOWAP_NODE_REF`   | `base/`, `storage/` | `wheel-v2.3.18` (release tag)      |
-| `IOWAP_SERVER_REF` | `server/`         | commit SHA (the repo has no tags)    |
-| `IOWAP_FLOW_REF`   | `flow/`           | branch or tag name                   |
+| Build arg          | Image(s)                      | Typical pin                                  |
+| ------------------ | ----------------------------- | -------------------------------------------- |
+| `IOWAP_NODE_REF`   | `base/`                       | `wheel-v2.3.42` (release tag, Dockerfile default) |
+| `NODE_BASE_IMAGE`  | `storage/`, `universal-node/` | `iowap-node-base:latest` or a `@sha256:` digest (CI) |
+| `IOWAP_SERVER_REF` | `server/`                     | commit SHA (the repo has no tags)            |
+| `IOWAP_FLOW_REF`   | `flow/`                       | branch or tag name                           |
 
 ```bash
-docker build -t iowap-node-base --build-arg IOWAP_NODE_REF=wheel-v2.3.18 -f base/Dockerfile .
+docker build -t iowap-node-base --build-arg IOWAP_NODE_REF=wheel-v2.3.42 -f base/Dockerfile .
 ```
 
 ## CI

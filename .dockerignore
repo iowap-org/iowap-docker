@@ -1,0 +1,43 @@
+# IOWAP Docker — build-context ignore rules (repo root).
+#
+# Every image in this repo builds with the repo root as its build context
+# (README: "the build context is always the repo root"), so this one file
+# governs base/, storage/, universal-node/, server/ and flow/ alike.
+#
+# Rule discipline: never exclude what a Dockerfile COPYs. The vendored
+# universal-node/mcp/mcp package is COPYed and pip-installed from the
+# context (universal-node/Dockerfile); its pyproject.toml declares
+# `readme = "README.md"` (hatchling), so the `*.md` rule below MUST stay
+# root-anchored — widening it to `**/*.md` would break the universal-node
+# image build ("Readme file does not exist" during pip install).
+
+# Git bookkeeping (largest context offender; leaks history into context).
+# The universal-node/mcp submodule keeps its own .git as well.
+.git/
+**/.git/
+
+# Local agent workspace (board, plans, opencode output) — not build input.
+.hermes/
+
+# Local runtime state, secrets and certs — never COPYed, never baked.
+universal-node-workspace/
+.storage/
+.certs/
+.env
+.env.*
+
+# Dev environments / editors (mirrors .gitignore).
+.venv/
+venv/
+.vscode/
+.idea/
+
+# Python bytecode caches (flow/Dockerfile even rm's them post-clone).
+**/__pycache__/
+__pycache__/
+*.py[cod]
+
+# Root-level markdown only (README.md). See the vendored-package warning
+# above before touching markdown ignore rules: markdown beneath
+# universal-node/mcp/ must remain in the build context.
+*.md
